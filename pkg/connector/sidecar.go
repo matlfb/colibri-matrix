@@ -33,6 +33,50 @@ type Sidecar struct {
 	waiters map[int64]chan rpcResponse
 	ready   chan struct{}
 	stopped atomic.Bool
+
+	// Events are handed to OnEvent from their own goroutine, in order, so a slow handler
+	// (one waiting on a sidecar call, like an avatar download) never stops the reader
+	// from reading that call's answer.
+	evLock   sync.Mutex
+	evQueue  []sidecarEvent
+	evSignal chan struct{}
+	evOnce   sync.Once
+}
+
+type sidecarEvent struct {
+	name, login string
+	data        json.RawMessage
+}
+
+func (s *Sidecar) pushEvent(name, login string, data json.RawMessage) {
+	s.evOnce.Do(func() {
+		s.evSignal = make(chan struct{}, 1)
+		go s.dispatchEvents()
+	})
+	s.evLock.Lock()
+	s.evQueue = append(s.evQueue, sidecarEvent{name, login, data})
+	s.evLock.Unlock()
+	select {
+	case s.evSignal <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Sidecar) dispatchEvents() {
+	for range s.evSignal {
+		for {
+			s.evLock.Lock()
+			if len(s.evQueue) == 0 {
+				s.evQueue = nil
+				s.evLock.Unlock()
+				break
+			}
+			ev := s.evQueue[0]
+			s.evQueue = s.evQueue[1:]
+			s.evLock.Unlock()
+			s.OnEvent(ev.name, ev.login, ev.data)
+		}
+	}
 }
 
 type rpcResponse struct {
@@ -136,7 +180,7 @@ func (s *Sidecar) runOnce() error {
 				continue
 			}
 			if s.OnEvent != nil {
-				s.OnEvent(msg.Event, msg.Login, msg.Data)
+				s.pushEvent(msg.Event, msg.Login, msg.Data)
 			}
 			continue
 		}

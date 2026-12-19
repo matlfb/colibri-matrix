@@ -42,3 +42,19 @@ func splitArgs(s string) []string {
 	}
 	return out
 }
+
+func TestBridgedGhostIDs(t *testing.T) {
+	p := &Profile{DID: "did:plc:abc"}
+	p.Bridge = &struct {
+		Registration string `json:"registration"`
+		Platform     string `json:"platform"`
+		RemoteID     string `json:"remoteId"`
+	}{Platform: "Discord", RemoteID: "1234"}
+	id := authorUserID(p)
+	if id != "plc-abc=discord=1234" || parseUserID(id) != "did:plc:abc" || !isBridgedGhost(id) {
+		t.Fatalf("got %q / %q", id, parseUserID(id))
+	}
+	if parseUserID(makeUserID("did:web:example.com")) != "did:web:example.com" || isBridgedGhost(makeUserID("did:plc:x")) {
+		t.Fatal("plain ghost broken")
+	}
+}

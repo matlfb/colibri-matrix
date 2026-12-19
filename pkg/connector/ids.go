@@ -55,16 +55,44 @@ func parseMessageID(id networkid.MessageID) (channel, rkey string) {
 }
 
 // Ghost IDs are the DID with its colons made safe for Matrix localparts: did:plc:abc → plc-abc.
+// People bridged in from another service (Discord…) all post through the community's DID, so
+// they get their own ghost: <community ghost>=<platform>=<remote id>, e.g. plc-abc=discord=1234.
 func makeUserID(did string) networkid.UserID {
 	return networkid.UserID(strings.Replace(strings.TrimPrefix(did, "did:"), ":", "-", 1))
 }
 
+func localpartSafe(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-' || r == '/' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	return b.String()
+}
+
+// authorUserID is the ghost of a message's author, bridged people included.
+func authorUserID(p *Profile) networkid.UserID {
+	if p.Bridge != nil && p.Bridge.RemoteID != "" {
+		return networkid.UserID(string(makeUserID(p.DID)) + "=" + localpartSafe(p.Bridge.Platform) + "=" + localpartSafe(p.Bridge.RemoteID))
+	}
+	return makeUserID(p.DID)
+}
+
+// parseUserID gives the DID a ghost posts as (the community's, for bridged people).
 func parseUserID(id networkid.UserID) string {
-	method, rest, ok := strings.Cut(string(id), "-")
+	base, _, _ := strings.Cut(string(id), "=")
+	method, rest, ok := strings.Cut(base, "-")
 	if !ok {
 		return ""
 	}
 	return "did:" + method + ":" + rest
+}
+
+func isBridgedGhost(id networkid.UserID) bool {
+	return strings.Contains(string(id), "=")
 }
 
 func (cl *ColibriClient) makeSender(did string) bridgev2.EventSender {
@@ -73,6 +101,17 @@ func (cl *ColibriClient) makeSender(did string) bridgev2.EventSender {
 		SenderLogin: makeUserLoginID(did),
 		Sender:      makeUserID(did),
 	}
+}
+
+// authorSender is the sender of a message, bridged people included.
+func (cl *ColibriClient) authorSender(p *Profile) bridgev2.EventSender {
+	if p == nil {
+		return bridgev2.EventSender{}
+	}
+	if p.Bridge != nil && p.Bridge.RemoteID != "" {
+		return bridgev2.EventSender{Sender: authorUserID(p)}
+	}
+	return cl.makeSender(p.DID)
 }
 
 // ---------- database metadata ----------

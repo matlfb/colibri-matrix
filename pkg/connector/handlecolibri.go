@@ -36,18 +36,18 @@ type RecordRef struct {
 }
 
 type ColibriMessage struct {
-	RKey        string     `json:"rkey"`
-	URI         string     `json:"uri"`
-	Channel     string     `json:"channel"`
-	Space       string     `json:"space"`
-	Author      *Profile   `json:"author"`
-	Markdown    string     `json:"markdown"`
-	Text        string     `json:"text"`
-	CreatedAt   time.Time  `json:"createdAt"`
-	UpdatedAt   *time.Time `json:"updatedAt"`
-	Placement   string     `json:"placement"`
-	Parent      *RecordRef `json:"parent"`
-	Forward     *struct {
+	RKey      string     `json:"rkey"`
+	URI       string     `json:"uri"`
+	Channel   string     `json:"channel"`
+	Space     string     `json:"space"`
+	Author    *Profile   `json:"author"`
+	Markdown  string     `json:"markdown"`
+	Text      string     `json:"text"`
+	CreatedAt time.Time  `json:"createdAt"`
+	UpdatedAt *time.Time `json:"updatedAt"`
+	Placement string     `json:"placement"`
+	Parent    *RecordRef `json:"parent"`
+	Forward   *struct {
 		Markdown string `json:"markdown"`
 	} `json:"forward"`
 	Attachments []Attachment `json:"attachments"`
@@ -201,7 +201,7 @@ func (cl *ColibriClient) queueMessage(ctx context.Context, msg *ColibriMessage, 
 		EventMeta: simplevent.EventMeta{
 			Type:      bridgev2.RemoteEventMessage,
 			PortalKey: cl.portalKey(channelPortalID(msg.Channel)),
-			Sender:    cl.makeSender(msg.Author.DID),
+			Sender:    cl.authorSender(msg.Author),
 			Timestamp: msg.CreatedAt,
 			LogContext: func(c zerolog.Context) zerolog.Context {
 				return c.Str("channel", msg.Channel).Str("rkey", msg.RKey).Str("author", msg.Author.DID)

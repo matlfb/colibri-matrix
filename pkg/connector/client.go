@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -29,7 +30,7 @@ type ColibriClient struct {
 	cacheLock sync.Mutex
 	spaces    map[string]*SpaceInfo
 	channels  map[string]*ChannelInfo // by channel ref
-	profiles  map[string]*Profile     // by DID
+	profiles  map[string]*Profile     // by ghost ID
 }
 
 var (
@@ -62,8 +63,9 @@ type Profile struct {
 	Avatar      string `json:"avatar"`
 	IsBot       bool   `json:"isBot"`
 	Bridge      *struct {
-		Service string `json:"service"`
-		Name    string `json:"name"`
+		Registration string `json:"registration"`
+		Platform     string `json:"platform"`
+		RemoteID     string `json:"remoteId"`
 	} `json:"bridge"`
 }
 
@@ -151,7 +153,7 @@ func (cl *ColibriClient) LogoutRemote(ctx context.Context) {
 }
 
 func (cl *ColibriClient) IsThisUser(ctx context.Context, userID networkid.UserID) bool {
-	return parseUserID(userID) == cl.DID
+	return !isBridgedGhost(userID) && parseUserID(userID) == cl.DID
 }
 
 // ---------- Spaces and channels ----------
@@ -396,14 +398,23 @@ func (cl *ColibriClient) rememberProfile(p *Profile) {
 	if cl.profiles == nil {
 		cl.profiles = map[string]*Profile{}
 	}
-	cl.profiles[p.DID] = p
+	cl.profiles[string(authorUserID(p))] = p
 	cl.cacheLock.Unlock()
 }
 
 func (cl *ColibriClient) userInfo(p *Profile) *bridgev2.UserInfo {
 	name := cl.Main.Config.FormatDisplayname(p.DisplayName, p.Handle, p.DID)
+	ids := []string{p.DID, "colibri:" + p.Handle}
+	if p.Bridge != nil && p.Bridge.RemoteID != "" {
+		dn := p.DisplayName
+		if dn == "" {
+			dn = p.Bridge.RemoteID
+		}
+		name = dn + " (" + platformName(p.Bridge.Platform) + ")"
+		ids = []string{strings.ToLower(p.Bridge.Platform) + ":" + p.Bridge.RemoteID}
+	}
 	info := &bridgev2.UserInfo{
-		Identifiers: []string{p.DID, "colibri:" + p.Handle},
+		Identifiers: ids,
 		Name:        ptr.Ptr(name),
 		IsBot:       ptr.Ptr(p.IsBot),
 	}
@@ -415,11 +426,25 @@ func (cl *ColibriClient) userInfo(p *Profile) *bridgev2.UserInfo {
 	return info
 }
 
+func platformName(p string) string {
+	switch strings.ToLower(p) {
+	case "discord":
+		return "Discord"
+	case "":
+		return "bridged"
+	}
+	return strings.ToUpper(p[:1]) + p[1:]
+}
+
 func (cl *ColibriClient) GetUserInfo(ctx context.Context, ghost *bridgev2.Ghost) (*bridgev2.UserInfo, error) {
 	did := parseUserID(ghost.ID)
 	cl.cacheLock.Lock()
-	p := cl.profiles[did]
+	p := cl.profiles[string(ghost.ID)]
 	cl.cacheLock.Unlock()
+	if p == nil && isBridgedGhost(ghost.ID) {
+		// Only their messages say who they are; the ghost keeps the last name it got.
+		return nil, nil
+	}
 	if p == nil {
 		p = &Profile{}
 		if err := cl.call(ctx, "profile", map[string]any{"actor": did}, p); err != nil {

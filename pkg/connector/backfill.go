@@ -59,7 +59,7 @@ func (cl *ColibriClient) FetchMessages(ctx context.Context, params bridgev2.Fetc
 		}
 		bm := &bridgev2.BackfillMessage{
 			ConvertedMessage: converted,
-			Sender:           cl.makeSender(msg.Author.DID),
+			Sender:           cl.authorSender(msg.Author),
 			ID:               makeMessageID(msg.Channel, msg.RKey),
 			Timestamp:        msg.CreatedAt,
 		}

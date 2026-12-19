@@ -19,7 +19,7 @@ package main
 import (
 	"maunium.net/go/mautrix/bridgev2/matrix/mxmain"
 
-	"colibri-matrix/pkg/connector"
+	"github.com/matlfb/colibri-matrix/pkg/connector"
 )
 
 var (
@@ -31,7 +31,7 @@ var (
 var c = &connector.ColibriConnector{}
 var m = mxmain.BridgeMain{
 	Name:        "colibri-matrix",
-	URL:         "https://colibri.social",
+	URL:         "https://github.com/matlfb/colibri-matrix",
 	Description: "A Matrix-Colibri puppeting bridge.",
 	Version:     "0.1.0",
 	Connector:   c,

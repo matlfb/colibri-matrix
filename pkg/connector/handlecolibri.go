@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/status"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/format"
+	"maunium.net/go/mautrix/id"
 )
 
 type Attachment struct {
@@ -55,8 +57,22 @@ type ColibriMessage struct {
 		Emoji    string   `json:"emoji"`
 		Reactors []string `json:"reactors"`
 	} `json:"reactions"`
-	Hidden   bool `json:"hidden"`
-	CaughtUp bool `json:"caughtUp"`
+	Embeds   []LinkEmbed `json:"embeds"`
+	Hidden   bool        `json:"hidden"`
+	CaughtUp bool        `json:"caughtUp"`
+}
+
+// LinkEmbed is a link preview Colibri made for a message.
+type LinkEmbed struct {
+	URI         string `json:"uri"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	SiteName    string `json:"siteName"`
+	Image       *struct {
+		URL    string `json:"url"`
+		Width  int    `json:"width"`
+		Height int    `json:"height"`
+	} `json:"image"`
 }
 
 type ColibriReaction struct {
@@ -225,8 +241,31 @@ func (cl *ColibriClient) queueMessage(ctx context.Context, msg *ColibriMessage, 
 
 var spoilerRe = regexp.MustCompile(`\|\|(.+?)\|\|`)
 
-// markdownContent turns Colibri's Markdown into a Matrix text event.
-func markdownContent(md string) *event.MessageEventContent {
+// mentionRe finds the colibri-mention: links the sidecar puts where Colibri has a mention.
+var mentionRe = regexp.MustCompile(`\]\(colibri-mention:([^)\s]+)\)`)
+
+// mentionTarget gives the Matrix user a colibri-mention: address points to: the user's own
+// account for their DID, otherwise the ghost (bridged people: <space DID>=<platform>=<id>).
+func (cl *ColibriClient) mentionTarget(addr string) id.UserID {
+	parts := strings.SplitN(addr, "=", 3)
+	if len(parts) == 3 {
+		platform, _ := url.PathUnescape(parts[1])
+		remote, _ := url.PathUnescape(parts[2])
+		uid := networkid.UserID(string(makeUserID(parts[0])) + "=" + localpartSafe(platform) + "=" + localpartSafe(remote))
+		return cl.Main.Bridge.Matrix.FormatGhostMXID(uid)
+	}
+	if parts[0] == string(cl.UserLogin.ID) {
+		return cl.UserLogin.UserMXID
+	}
+	return cl.Main.Bridge.Matrix.FormatGhostMXID(makeUserID(parts[0]))
+}
+
+// markdownContent turns Colibri's Markdown into a Matrix text event, mentions as pills.
+func (cl *ColibriClient) markdownContent(md string) *event.MessageEventContent {
+	md = mentionRe.ReplaceAllStringFunc(md, func(m string) string {
+		addr := mentionRe.FindStringSubmatch(m)[1]
+		return "](" + cl.mentionTarget(addr).URI().MatrixToURL() + ")"
+	})
 	content := format.RenderMarkdown(md, true, false)
 	if spoilerRe.MatchString(md) {
 		if content.FormattedBody == "" {
@@ -235,7 +274,46 @@ func markdownContent(md string) *event.MessageEventContent {
 		}
 		content.FormattedBody = spoilerRe.ReplaceAllString(content.FormattedBody, `<span data-mx-spoiler>$1</span>`)
 	}
+	if content.Mentions == nil {
+		content.Mentions = &event.Mentions{}
+	}
 	return &content
+}
+
+// linkPreviews turns Colibri's link previews into Beeper's bundled ones, images uploaded.
+func (cl *ColibriClient) linkPreviews(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, embeds []LinkEmbed) []*event.BeeperLinkPreview {
+	var out []*event.BeeperLinkPreview
+	for _, e := range embeds {
+		if e.URI == "" || (e.Title == "" && e.Description == "" && e.Image == nil) {
+			continue
+		}
+		p := &event.BeeperLinkPreview{
+			MatchedURL: e.URI,
+			LinkPreview: event.LinkPreview{
+				CanonicalURL: e.URI,
+				Title:        e.Title,
+				Description:  e.Description,
+				SiteName:     e.SiteName,
+			},
+		}
+		if e.Image != nil && e.Image.URL != "" {
+			if data, mime, err := cl.fetch(ctx, e.Image.URL); err != nil {
+				zerolog.Ctx(ctx).Debug().Err(err).Str("url", e.Image.URL).Msg("No image for a link preview")
+			} else if mxc, file, err := intent.UploadMedia(ctx, portal.MXID, data, "preview", mime); err == nil {
+				p.ImageType = mime
+				p.ImageSize = event.IntOrString(len(data))
+				p.ImageWidth = event.IntOrString(e.Image.Width)
+				p.ImageHeight = event.IntOrString(e.Image.Height)
+				if file != nil {
+					p.ImageEncryption = file
+				} else {
+					p.ImageURL = mxc
+				}
+			}
+		}
+		out = append(out, p)
+	}
+	return out
 }
 
 func (cl *ColibriClient) convertMessage(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, msg *ColibriMessage) (*bridgev2.ConvertedMessage, error) {
@@ -254,8 +332,11 @@ func (cl *ColibriClient) convertMessage(ctx context.Context, portal *bridgev2.Po
 		msg.Attachments = nil
 	}
 	if text != "" {
-		content := markdownContent(text)
+		content := cl.markdownContent(text)
 		content.MsgType = event.MsgText
+		if !msg.Hidden {
+			content.BeeperLinkPreviews = cl.linkPreviews(ctx, portal, intent, msg.Embeds)
+		}
 		out.Parts = append(out.Parts, &bridgev2.ConvertedMessagePart{
 			ID: "", Type: event.EventMessage, Content: content, DBMetadata: dbMeta,
 		})
@@ -335,8 +416,9 @@ func (cl *ColibriClient) convertEdit(ctx context.Context, portal *bridgev2.Porta
 	if len(existing) == 0 {
 		return nil, fmt.Errorf("no message to edit")
 	}
-	content := markdownContent(msg.Markdown)
+	content := cl.markdownContent(msg.Markdown)
 	content.MsgType = event.MsgText
+	content.BeeperLinkPreviews = cl.linkPreviews(ctx, portal, intent, msg.Embeds)
 	return &bridgev2.ConvertedEdit{
 		ModifiedParts: []*bridgev2.ConvertedEditPart{{
 			Part:    existing[0],

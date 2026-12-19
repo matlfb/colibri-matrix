@@ -265,9 +265,40 @@ async function connect(did) {
 
 const profileOut = (p) => p && ({ did: p.did, handle: p.handle, displayName: p.displayName, avatar: p.avatar, isBot: !!p.isBot, bridge: p.bridge ?? null })
 
-function toMarkdown(text, facets) {
+// Mentions become links to a colibri-mention: address the Go side turns into a Matrix pill.
+// People bridged in from another service post through the community's DID, hence space=platform=id.
+const MENTION_SCHEME = 'colibri-mention:'
+function mentionLinks(facets, space) {
+  return facets.map((f) => ({
+    ...f,
+    features: (f.features ?? []).map((ft) => {
+      const kind = String(ft?.$type ?? '').split('#').pop()
+      if (kind === 'mention' && ft.did) return { $type: 'social.colibri.beta.richtext.facet#link', uri: MENTION_SCHEME + ft.did }
+      if (kind === 'bridgedMention' && ft.remoteId && space) {
+        return { $type: 'social.colibri.beta.richtext.facet#link', uri: `${MENTION_SCHEME}${space}=${encodeURIComponent(ft.platform ?? '')}=${encodeURIComponent(ft.remoteId)}` }
+      }
+      return ft
+    }),
+  }))
+}
+
+function toMarkdown(text, facets, space) {
   if (!facets?.length) return text ?? ''
+  try { return facetsToSource(text ?? '', mentionLinks(facets, space)).source } catch {}
   try { return facetsToSource(text ?? '', facets).source } catch { return text ?? '' }
+}
+
+// Link previews, minus the ones the author or the moderators hid.
+function embedsOut(m) {
+  const v = m.view ?? {}
+  const labels = m.labels ?? []
+  if (labels.some((l) => l.val === 'embeds-suppressed' && !l.neg && !l.scope?.length)) return []
+  const hidden = new Set([...(m.suppressedEmbeds ?? v.suppressedEmbeds ?? []),
+    ...labels.filter((l) => l.val === 'embeds-suppressed' && !l.neg).flatMap((l) => l.scope ?? [])])
+  return (m.embeds ?? v.embeds ?? []).filter((e) => e?.uri && !hidden.has(e.uri)).slice(0, 5).map((e) => ({
+    uri: e.uri, title: e.title ?? '', description: e.description ?? '', siteName: e.siteName ?? e.provider?.name ?? '',
+    image: e.image?.url ? { url: e.image.url, width: e.image.width, height: e.image.height } : null,
+  }))
 }
 
 // The message being replied to: { rkey, author } from the parent view, whatever its form.
@@ -288,13 +319,14 @@ function messageOut(m) {
     channel: m.channel.ref,
     space: m.channel.space.did,
     author: profileOut(m.author),
-    markdown: toMarkdown(m.text, m.facets),
+    markdown: toMarkdown(m.text, m.facets, m.channel.space.did),
+    embeds: embedsOut(m),
     text: m.text,
     createdAt: m.createdAt,
     updatedAt: m.updatedAt ?? null,
     placement: m.placement,
     parent: parentOut(m.parent),
-    forward: v.forward ? { markdown: toMarkdown(v.forward.text, v.forward.facets), createdAt: v.forward.createdAt } : null,
+    forward: v.forward ? { markdown: toMarkdown(v.forward.text, v.forward.facets, m.channel.space.did), createdAt: v.forward.createdAt } : null,
     attachments: (m.attachments ?? []).map((a) => ({ url: a.url, name: a.name, mimeType: a.mimeType, size: a.size, width: a.width, height: a.height, spoiler: !!a.spoiler, alt: a.alt })),
     reactions: (m.reactions ?? []).map((r) => ({ emoji: r.emoji, reactors: r.reactors ?? [] })),
     hidden: (m.labels ?? []).some((l) => l.val === 'hidden' && !l.neg),

@@ -40,6 +40,7 @@ login                      sign in (asks for your handle, then gives you a link)
 spaces                     list your Spaces, numbered
 channels 2                 list Space 2's channels, numbered (✅ = bridged)
 bridge 2 1 3 5-7           bring channels 1, 3, 5, 6, 7 of Space 2 into Matrix
+bridge zelk.space general  names work too, for Spaces and channels
 bridge 2                   bring all of Space 2, including channels made later
 unbridge 2 3               take channel 3 out of Matrix (nothing changes on Colibri)
 unbridge 2                 take the whole Space out

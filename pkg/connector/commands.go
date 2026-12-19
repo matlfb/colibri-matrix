@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"maunium.net/go/mautrix/bridgev2/commands"
 )
@@ -106,7 +107,7 @@ func fnSpaces(ce *commands.Event) {
 		}
 		fmt.Fprintf(&b, "%d. %s — %s\n", i+1, s.Name, state)
 	}
-	b.WriteString("\nNext: `bridge <number>` for a whole Space, or `channels <number>` to pick channels.")
+	b.WriteString("\nNext: `bridge <name or number>` for a whole Space, or `channels <name or number>` to pick channels.")
 	ce.Reply(b.String())
 }
 
@@ -117,6 +118,37 @@ func plural(n int) string {
 	return "s"
 }
 
+// norm makes names comparable: lowercase letters and digits only ("Dear Diary," = "deardiary").
+func norm(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// splitSpaceArgs finds the Space named at the start of args (its name may have several words)
+// and returns it with the remaining args.
+func splitSpaceArgs(ce *commands.Event, cl *ColibriClient, args []string) (*SpaceInfo, []string) {
+	spaces, err := cl.fetchSpaces(ce.Ctx)
+	if err != nil {
+		ce.Reply("Couldn't list your Spaces: %v", err)
+		return nil, nil
+	}
+	for n := len(args); n >= 1; n-- {
+		key := norm(strings.Join(args[:n], " "))
+		for _, s := range spaces {
+			if key != "" && (norm(s.Name) == key || norm(s.Handle) == key) {
+				return s, args[n:]
+			}
+		}
+	}
+	space := findSpaceIn(ce, spaces, args[0])
+	return space, args[1:]
+}
+
 // findSpace resolves a number from `spaces` or part of a Space's name.
 func findSpace(ce *commands.Event, cl *ColibriClient, arg string) *SpaceInfo {
 	spaces, err := cl.fetchSpaces(ce.Ctx)
@@ -124,6 +156,10 @@ func findSpace(ce *commands.Event, cl *ColibriClient, arg string) *SpaceInfo {
 		ce.Reply("Couldn't list your Spaces: %v", err)
 		return nil
 	}
+	return findSpaceIn(ce, spaces, arg)
+}
+
+func findSpaceIn(ce *commands.Event, spaces []*SpaceInfo, arg string) *SpaceInfo {
 	if n, err := strconv.Atoi(arg); err == nil {
 		if n < 1 || n > len(spaces) {
 			ce.Reply("There's no Space %d. Send `spaces` to see the list.", n)
@@ -136,7 +172,7 @@ func findSpace(ce *commands.Event, cl *ColibriClient, arg string) *SpaceInfo {
 		if strings.EqualFold(s.Name, arg) || strings.EqualFold(s.Handle, arg) {
 			return s
 		}
-		if strings.Contains(strings.ToLower(s.Name), strings.ToLower(arg)) {
+		if norm(arg) != "" && strings.Contains(norm(s.Name), norm(arg)) {
 			found = append(found, s)
 		}
 	}
@@ -170,6 +206,7 @@ func fnChannels(ce *commands.Event) {
 		return
 	}
 	sel := cl.meta().Spaces[space.DID]
+	spaceName := strings.ToLower(space.Name)
 	var b strings.Builder
 	fmt.Fprintf(&b, "Channels of **%s**", space.Name)
 	if sel != nil && sel.All {
@@ -194,8 +231,47 @@ func fnChannels(ce *commands.Event) {
 		}
 		fmt.Fprintf(&b, "%s %d. %s%s\n", mark, i+1, ch.Name, kind)
 	}
-	fmt.Fprintf(&b, "\nNext: `bridge %s 1 3 5-7` for some channels, or `bridge %s` for all.", ce.Args[0], ce.Args[0])
+	fmt.Fprintf(&b, "\nNext: `bridge %s` for all of them, or `bridge %s %s` for some (names or numbers).", spaceName, spaceName, exampleNames(chans))
 	ce.Reply(b.String())
+}
+
+// pickChannels reads channel numbers ("1 3 5-7", "1,3") and channel names ("general",
+// "dear diary") into indexes from 1 to len(chans). A name may have several words.
+func pickChannels(args []string, chans []*ChannelInfo) ([]int, error) {
+	var out []int
+	add := func(n int) {
+		if !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	for i := 0; i < len(args); {
+		matched := false
+		for j := len(args); j > i && !matched; j-- {
+			key := norm(strings.Join(args[i:j], " "))
+			if key == "" {
+				continue
+			}
+			for n, ch := range chans {
+				if norm(ch.Name) == key {
+					add(n + 1)
+					i, matched = j, true
+					break
+				}
+			}
+		}
+		if matched {
+			continue
+		}
+		nums, err := parseNumbers(args[i:i+1], len(chans))
+		if err != nil {
+			return nil, fmt.Errorf("there's no channel called %q", args[i])
+		}
+		for _, n := range nums {
+			add(n)
+		}
+		i++
+	}
+	return out, nil
 }
 
 // parseNumbers reads "1 3 5-7" (or "1,3") into indexes from 1 to max.
@@ -247,18 +323,19 @@ func changeSelection(ce *commands.Event, add bool) {
 		ce.Reply("Usage: `%s <space> [channel numbers | all]`", verb)
 		return
 	}
-	if len(ce.Args) == 1 {
-		// `bridge 2` alone: the whole Space, like the Space toggle of the Discord bridge.
-		ce.Args = append(ce.Args, "all")
-	}
 	cl := loginClient(ce)
 	if cl == nil {
 		return
 	}
-	space := findSpace(ce, cl, ce.Args[0])
+	space, rest := splitSpaceArgs(ce, cl, ce.Args)
 	if space == nil {
 		return
 	}
+	if len(rest) == 0 {
+		// `bridge 2` alone: the whole Space, like the Space toggle of the Discord bridge.
+		rest = []string{"all"}
+	}
+	spaceArg := ce.Args[0]
 	chans, err := cl.fetchChannels(ce.Ctx, space.DID)
 	if err != nil {
 		ce.Reply("Couldn't list the channels: %v", err)
@@ -276,14 +353,14 @@ func changeSelection(ce *commands.Event, add bool) {
 		before[ch.Ref] = sel.Has(ch.Ref)
 	}
 
-	all := len(ce.Args) == 2 && strings.EqualFold(ce.Args[1], "all")
+	all := len(rest) == 1 && strings.EqualFold(rest[0], "all")
 	var picked []*ChannelInfo
 	if all {
 		picked = chans
 	} else {
-		nums, err := parseNumbers(ce.Args[1:], len(chans))
+		nums, err := pickChannels(rest, chans)
 		if err != nil {
-			ce.Reply("%s. Send `channels %s` to see the numbers.", capitalize(err.Error()), ce.Args[0])
+			ce.Reply("%s. Send `channels %s` to see them.", capitalize(err.Error()), spaceArg)
 			return
 		}
 		for _, n := range nums {
@@ -373,4 +450,18 @@ func capitalize(s string) string {
 		return s
 	}
 	return strings.ToUpper(s[:1]) + s[1:]
+}
+
+// exampleNames gives two channel names for the hint after `channels`.
+func exampleNames(chans []*ChannelInfo) string {
+	var names []string
+	for _, ch := range chans {
+		if ch.Type != "voice" && len(names) < 2 {
+			names = append(names, strings.ToLower(ch.Name))
+		}
+	}
+	if len(names) == 0 {
+		return "1 2"
+	}
+	return strings.Join(names, " ")
 }

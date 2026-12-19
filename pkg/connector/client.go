@@ -261,7 +261,7 @@ func (cl *ColibriClient) queueSpace(ctx context.Context, spaceDID string) {
 	cl.UserLogin.QueueRemoteEvent(&simplevent.ChatResync{
 		EventMeta: simplevent.EventMeta{
 			Type:         bridgev2.RemoteEventChatResync,
-			PortalKey:    portalKey(spacePortalID(spaceDID)),
+			PortalKey:    cl.portalKey(spacePortalID(spaceDID)),
 			CreatePortal: true,
 			LogContext:   func(c zerolog.Context) zerolog.Context { return c.Str("space", spaceDID) },
 		},
@@ -273,7 +273,7 @@ func (cl *ColibriClient) queueChannel(ctx context.Context, ch *ChannelInfo) {
 	cl.UserLogin.QueueRemoteEvent(&simplevent.ChatResync{
 		EventMeta: simplevent.EventMeta{
 			Type:         bridgev2.RemoteEventChatResync,
-			PortalKey:    portalKey(channelPortalID(ch.Ref)),
+			PortalKey:    cl.portalKey(channelPortalID(ch.Ref)),
 			CreatePortal: true,
 			LogContext:   func(c zerolog.Context) zerolog.Context { return c.Str("channel", ch.Ref) },
 		},
@@ -290,7 +290,7 @@ func (cl *ColibriClient) leaveChannel(ctx context.Context, ref string) {
 	cl.UserLogin.QueueRemoteEvent(&simplevent.ChatDelete{
 		EventMeta: simplevent.EventMeta{
 			Type:      bridgev2.RemoteEventChatDelete,
-			PortalKey: portalKey(channelPortalID(ref)),
+			PortalKey: cl.portalKey(channelPortalID(ref)),
 			Sender:    cl.makeSender(cl.DID),
 			Timestamp: time.Now(),
 		},
@@ -302,7 +302,7 @@ func (cl *ColibriClient) leaveSpace(ctx context.Context, spaceDID string) {
 	cl.UserLogin.QueueRemoteEvent(&simplevent.ChatDelete{
 		EventMeta: simplevent.EventMeta{
 			Type:      bridgev2.RemoteEventChatDelete,
-			PortalKey: portalKey(spacePortalID(spaceDID)),
+			PortalKey: cl.portalKey(spacePortalID(spaceDID)),
 			Sender:    cl.makeSender(cl.DID),
 			Timestamp: time.Now(),
 		},

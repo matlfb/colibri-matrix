@@ -22,8 +22,14 @@ func channelPortalID(ref string) networkid.PortalID {
 	return networkid.PortalID(ref)
 }
 
-func portalKey(id networkid.PortalID) networkid.PortalKey {
-	return networkid.PortalKey{ID: id}
+// portalKey gives the portal key for this user. With split_portals (Beeper's default) every user
+// has their own rooms, so the key carries the login as receiver.
+func (cl *ColibriClient) portalKey(id networkid.PortalID) networkid.PortalKey {
+	key := networkid.PortalKey{ID: id}
+	if cl.Main.Bridge.Config.SplitPortals {
+		key.Receiver = cl.UserLogin.ID
+	}
+	return key
 }
 
 func isSpacePortal(id networkid.PortalID) bool {

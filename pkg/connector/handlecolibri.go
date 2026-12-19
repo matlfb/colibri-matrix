@@ -97,7 +97,7 @@ func (cl *ColibriClient) handleEvent(name string, data json.RawMessage) {
 		cl.UserLogin.QueueRemoteEvent(&simplevent.MessageRemove{
 			EventMeta: simplevent.EventMeta{
 				Type:      bridgev2.RemoteEventMessageRemove,
-				PortalKey: portalKey(channelPortalID(del.Channel)),
+				PortalKey: cl.portalKey(channelPortalID(del.Channel)),
 				Timestamp: time.Now(),
 				Sender:    bridgev2.EventSender{},
 			},
@@ -115,7 +115,7 @@ func (cl *ColibriClient) handleEvent(name string, data json.RawMessage) {
 		cl.UserLogin.QueueRemoteEvent(&simplevent.Reaction{
 			EventMeta: simplevent.EventMeta{
 				Type:      typ,
-				PortalKey: portalKey(channelPortalID(r.Channel)),
+				PortalKey: cl.portalKey(channelPortalID(r.Channel)),
 				Sender:    cl.makeSender(r.Actor),
 				Timestamp: time.Now(),
 			},
@@ -141,7 +141,7 @@ func (cl *ColibriClient) handleEvent(name string, data json.RawMessage) {
 		cl.UserLogin.QueueRemoteEvent(&simplevent.ChatResync{
 			EventMeta: simplevent.EventMeta{
 				Type:      bridgev2.RemoteEventChatResync,
-				PortalKey: portalKey(channelPortalID(ch.Ref)),
+				PortalKey: cl.portalKey(channelPortalID(ch.Ref)),
 			},
 			GetChatInfoFunc: cl.GetChatInfo,
 		})
@@ -153,7 +153,7 @@ func (cl *ColibriClient) handleEvent(name string, data json.RawMessage) {
 		cl.UserLogin.QueueRemoteEvent(&simplevent.ChatDelete{
 			EventMeta: simplevent.EventMeta{
 				Type:      bridgev2.RemoteEventChatDelete,
-				PortalKey: portalKey(channelPortalID(ch.Ref)),
+				PortalKey: cl.portalKey(channelPortalID(ch.Ref)),
 				Sender:    cl.makeSender(cl.DID),
 				Timestamp: time.Now(),
 			},
@@ -200,7 +200,7 @@ func (cl *ColibriClient) queueMessage(ctx context.Context, msg *ColibriMessage, 
 	evt := &simplevent.Message[*ColibriMessage]{
 		EventMeta: simplevent.EventMeta{
 			Type:      bridgev2.RemoteEventMessage,
-			PortalKey: portalKey(channelPortalID(msg.Channel)),
+			PortalKey: cl.portalKey(channelPortalID(msg.Channel)),
 			Sender:    cl.makeSender(msg.Author.DID),
 			Timestamp: msg.CreatedAt,
 			LogContext: func(c zerolog.Context) zerolog.Context {

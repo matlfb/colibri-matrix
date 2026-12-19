@@ -240,11 +240,11 @@ async function connect(did) {
   const on = (name, fn) => client.on(name, async (v) => {
     try { await fn(v) } catch (e) { log('warn', `Failed to forward ${name}`, { did, error: String(e?.stack ?? e) }) }
   })
-  on('message', async (m) => { if (!(await isEcho(did, m))) emit('message', did, messageOut(m)) })
-  on('messageUpdate', (m) => { const k = keyOf(did, m.channel.ref, m.rkey); if (Date.now() - (editedKeys.get(k) ?? 0) > 30_000) emit('messageUpdate', did, messageOut(m)) })
+  on('message', async (m) => { if (!(await isEcho(did, m))) emit('message', did, await messageOutFull(did, m)) })
+  on('messageUpdate', async (m) => { const k = keyOf(did, m.channel.ref, m.rkey); if (Date.now() - (editedKeys.get(k) ?? 0) > 30_000) emit('messageUpdate', did, await messageOutFull(did, m)) })
   on('messageDelete', ({ channel, rkey }) => emit('messageDelete', did, { channel: channel.ref, space: channel.space.did, rkey }))
-  on('reactionAdd', (r) => emit('reactionAdd', did, reactionOut(r)))
-  on('reactionRemove', (r) => emit('reactionRemove', did, reactionOut(r)))
+  on('reactionAdd', async (r) => emit('reactionAdd', did, await reactionOutFull(did, r)))
+  on('reactionRemove', async (r) => emit('reactionRemove', did, await reactionOutFull(did, r)))
   on('channelCreate', (ch) => emit('channelCreate', did, channelOut(ch.view, ch.space.did)))
   on('channelUpdate', (ch) => emit('channelUpdate', did, channelOut(ch.view, ch.space.did)))
   on('channelDelete', (ch) => emit('channelDelete', did, channelOut(ch.view, ch.space.did)))
@@ -268,12 +268,52 @@ const profileOut = (p) => p && ({ did: p.did, handle: p.handle, displayName: p.d
 // Mentions become links to a colibri-mention: address the Go side turns into a Matrix pill.
 // People bridged in from another service post through the community's DID, hence space=platform=id.
 const MENTION_SCHEME = 'colibri-mention:'
+// Custom emoji become colibri-emoji:<at-uri> links; the Go side puts the image in their place.
+const EMOJI_SCHEME = 'colibri-emoji:'
+
+// Custom emoji by URI: { name, image, mimeType }, looked up once per URI.
+const emojiCache = new Map()
+async function resolveEmojis(did, uris) {
+  const want = [...new Set(uris.filter((u) => u && !emojiCache.has(u)))]
+  for (let i = 0; i < want.length; i += 50) {
+    const chunk = want.slice(i, i + 50)
+    try {
+      const { emojis } = await clientFor(did).emoji.get(chunk)
+      for (const e of emojis) {
+        const img = e.images?.find((x) => x.format !== 'lottie') ?? null
+        const out = { name: e.name, image: img?.src ?? e.image, mimeType: img?.mimeType ?? '' }
+        for (const k of [e.ref?.uri, e.id]) if (k) emojiCache.set(k, out)
+      }
+    } catch (e) {
+      log('warn', 'Failed to look up custom emoji', { error: String(e?.message ?? e) })
+    }
+  }
+  return Object.fromEntries(uris.filter((u) => emojiCache.has(u)).map((u) => [u, emojiCache.get(u)]))
+}
+
+const emojiURIs = (facets) => (facets ?? []).flatMap((f) => (f.features ?? [])
+  .filter((ft) => String(ft?.$type ?? '').endsWith('#customEmoji') && ft.uri).map((ft) => ft.uri))
+
+// messageOut with the custom emoji it uses, text and reactions, resolved.
+async function messageOutFull(did, m) {
+  const out = messageOut(m)
+  const uris = [...emojiURIs(m.facets), ...emojiURIs(m.view?.forward?.facets), ...out.reactions.map((r) => r.customEmoji).filter(Boolean)]
+  if (uris.length) out.emojis = await resolveEmojis(did, uris)
+  return out
+}
+
+async function reactionOutFull(did, r) {
+  const out = reactionOut(r)
+  if (out.customEmoji) out.emojis = await resolveEmojis(did, [out.customEmoji])
+  return out
+}
 function mentionLinks(facets, space) {
   return facets.map((f) => ({
     ...f,
     features: (f.features ?? []).map((ft) => {
       const kind = String(ft?.$type ?? '').split('#').pop()
       if (kind === 'mention' && ft.did) return { $type: 'social.colibri.beta.richtext.facet#link', uri: MENTION_SCHEME + ft.did }
+      if (kind === 'customEmoji' && ft.uri) return { $type: 'social.colibri.beta.richtext.facet#link', uri: EMOJI_SCHEME + ft.uri }
       if (kind === 'bridgedMention' && ft.remoteId && space) {
         return { $type: 'social.colibri.beta.richtext.facet#link', uri: `${MENTION_SCHEME}${space}=${encodeURIComponent(ft.platform ?? '')}=${encodeURIComponent(ft.remoteId)}` }
       }
@@ -328,13 +368,13 @@ function messageOut(m) {
     parent: parentOut(m.parent),
     forward: v.forward ? { markdown: toMarkdown(v.forward.text, v.forward.facets, m.channel.space.did), createdAt: v.forward.createdAt } : null,
     attachments: (m.attachments ?? []).map((a) => ({ url: a.url, name: a.name, mimeType: a.mimeType, size: a.size, width: a.width, height: a.height, spoiler: !!a.spoiler, alt: a.alt })),
-    reactions: (m.reactions ?? []).map((r) => ({ emoji: r.emoji, reactors: r.reactors ?? [] })),
+    reactions: (m.reactions ?? []).map((r) => ({ emoji: r.emoji, customEmoji: r.customEmoji?.uri ?? null, reactors: r.reactors ?? [] })),
     hidden: (m.labels ?? []).some((l) => l.val === 'hidden' && !l.neg),
     caughtUp: !!m.caughtUp,
   }
 }
 
-const reactionOut = (r) => ({ channel: r.channel.ref, space: r.channel.space.did, rkey: r.message.rkey, author: r.message.authorDid, emoji: r.emoji, actor: r.actor })
+const reactionOut = (r) => ({ channel: r.channel.ref, space: r.channel.space.did, rkey: r.message.rkey, author: r.message.authorDid, emoji: r.emoji, customEmoji: r.customEmoji?.uri ?? null, actor: r.actor })
 
 const channelOut = (view, space) => view && ({
   ref: view.space, space, name: view.name, type: String(view.type ?? '').split('.').pop(), description: view.description ?? '',
@@ -418,7 +458,7 @@ const methods = {
   async history({ did, channel, cursor, limit = 50, reverse = false }) {
     const c = clientFor(did)
     const page = await c.channel(channel).messages({ cursor, limit, reverse })
-    return { messages: page.messages.map(messageOut), cursor: page.cursor ?? null }
+    return { messages: await Promise.all(page.messages.map((m) => messageOutFull(did, m))), cursor: page.cursor ?? null }
   },
 
   async send({ did, channel, markdown = '', replyTo, files = [] }) {

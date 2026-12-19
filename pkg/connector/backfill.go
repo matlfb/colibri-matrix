@@ -65,10 +65,12 @@ func (cl *ColibriClient) FetchMessages(ctx context.Context, params bridgev2.Fetc
 		}
 		for _, r := range msg.Reactions {
 			for _, actor := range r.Reactors {
+				emojiID, emoji, extra := cl.reactionEmoji(ctx, r.Emoji, r.CustomEmoji, msg.Emojis)
 				bm.Reactions = append(bm.Reactions, &bridgev2.BackfillReaction{
-					Sender:  cl.makeSender(actor),
-					EmojiID: networkid.EmojiID(r.Emoji),
-					Emoji:   r.Emoji,
+					Sender:       cl.makeSender(actor),
+					EmojiID:      emojiID,
+					Emoji:        emoji,
+					ExtraContent: extra,
 				})
 			}
 		}

@@ -8,9 +8,11 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rs/zerolog"
+	"github.com/yuin/goldmark"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
@@ -18,6 +20,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/status"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/format"
+	"maunium.net/go/mautrix/format/mdext"
 	"maunium.net/go/mautrix/id"
 )
 
@@ -54,12 +57,14 @@ type ColibriMessage struct {
 	} `json:"forward"`
 	Attachments []Attachment `json:"attachments"`
 	Reactions   []struct {
-		Emoji    string   `json:"emoji"`
-		Reactors []string `json:"reactors"`
+		Emoji       string   `json:"emoji"`
+		CustomEmoji string   `json:"customEmoji"`
+		Reactors    []string `json:"reactors"`
 	} `json:"reactions"`
-	Embeds   []LinkEmbed `json:"embeds"`
-	Hidden   bool        `json:"hidden"`
-	CaughtUp bool        `json:"caughtUp"`
+	Embeds   []LinkEmbed          `json:"embeds"`
+	Emojis   map[string]EmojiInfo `json:"emojis"`
+	Hidden   bool                 `json:"hidden"`
+	CaughtUp bool                 `json:"caughtUp"`
 }
 
 // LinkEmbed is a link preview Colibri made for a message.
@@ -76,12 +81,21 @@ type LinkEmbed struct {
 }
 
 type ColibriReaction struct {
-	Channel string `json:"channel"`
-	Space   string `json:"space"`
-	RKey    string `json:"rkey"`
-	Author  string `json:"author"`
-	Emoji   string `json:"emoji"`
-	Actor   string `json:"actor"`
+	Channel     string               `json:"channel"`
+	Space       string               `json:"space"`
+	RKey        string               `json:"rkey"`
+	Author      string               `json:"author"`
+	Emoji       string               `json:"emoji"`
+	CustomEmoji string               `json:"customEmoji"`
+	Emojis      map[string]EmojiInfo `json:"emojis"`
+	Actor       string               `json:"actor"`
+}
+
+// EmojiInfo is a Colibri custom emoji: its name and image.
+type EmojiInfo struct {
+	Name     string `json:"name"`
+	Image    string `json:"image"`
+	MimeType string `json:"mimeType"`
 }
 
 type ColibriDelete struct {
@@ -128,6 +142,7 @@ func (cl *ColibriClient) handleEvent(name string, data json.RawMessage) {
 		if name == "reactionRemove" {
 			typ = bridgev2.RemoteEventReactionRemove
 		}
+		emojiID, emoji, extra := cl.reactionEmoji(ctx, r.Emoji, r.CustomEmoji, r.Emojis)
 		cl.UserLogin.QueueRemoteEvent(&simplevent.Reaction{
 			EventMeta: simplevent.EventMeta{
 				Type:      typ,
@@ -136,8 +151,9 @@ func (cl *ColibriClient) handleEvent(name string, data json.RawMessage) {
 				Timestamp: time.Now(),
 			},
 			TargetMessage: makeMessageID(r.Channel, r.RKey),
-			EmojiID:       networkid.EmojiID(r.Emoji),
-			Emoji:         r.Emoji,
+			EmojiID:       emojiID,
+			Emoji:         emoji,
+			ExtraContent:  extra,
 		})
 	case "channelCreate", "channelUpdate":
 		var ch ChannelInfo
@@ -260,13 +276,80 @@ func (cl *ColibriClient) mentionTarget(addr string) id.UserID {
 	return cl.Main.Bridge.Matrix.FormatGhostMXID(makeUserID(parts[0]))
 }
 
-// markdownContent turns Colibri's Markdown into a Matrix text event, mentions as pills.
-func (cl *ColibriClient) markdownContent(md string) *event.MessageEventContent {
+// emojiLinkRe finds the colibri-emoji: links the sidecar puts where Colibri has a custom emoji.
+var emojiLinkRe = regexp.MustCompile(`\[([^\]]*)\]\(colibri-emoji:([^)\s]+)\)`)
+
+// markdownRenderer is mautrix's Markdown renderer plus custom emoji images.
+var markdownRenderer = goldmark.New(format.Extensions, format.HTMLOptions, goldmark.WithExtensions(mdext.EscapeHTML, mdext.CustomEmoji))
+
+// Custom emoji images already on Matrix, by image URL. They are uploaded once, unencrypted, so
+// every room can show them inline.
+var emojiMXC sync.Map
+
+func (cl *ColibriClient) emojiImage(ctx context.Context, e EmojiInfo) id.ContentURIString {
+	if e.Image == "" {
+		return ""
+	}
+	if v, ok := emojiMXC.Load(e.Image); ok {
+		return v.(id.ContentURIString)
+	}
+	data, mime, err := cl.fetch(ctx, e.Image)
+	if err != nil {
+		zerolog.Ctx(ctx).Debug().Err(err).Str("emoji", e.Name).Msg("Couldn't fetch a custom emoji")
+		return ""
+	}
+	if e.MimeType != "" {
+		mime = e.MimeType
+	}
+	mxc, _, err := cl.Main.Bridge.Bot.UploadMedia(ctx, "", data, e.Name, mime)
+	if err != nil {
+		zerolog.Ctx(ctx).Debug().Err(err).Str("emoji", e.Name).Msg("Couldn't upload a custom emoji")
+		return ""
+	}
+	emojiMXC.Store(e.Image, mxc)
+	return mxc
+}
+
+func shortcode(name string) string {
+	return ":" + strings.Trim(name, ":") + ":"
+}
+
+// reactionEmoji gives a Colibri reaction's Matrix form: a custom emoji is its image, with its
+// shortcode, and keeps its URI as ID so a removal finds it.
+func (cl *ColibriClient) reactionEmoji(ctx context.Context, emoji, custom string, emojis map[string]EmojiInfo) (networkid.EmojiID, string, map[string]any) {
+	if custom == "" {
+		return networkid.EmojiID(emoji), emoji, nil
+	}
+	e, ok := emojis[custom]
+	if !ok {
+		return networkid.EmojiID(custom), emoji, nil
+	}
+	if mxc := cl.emojiImage(ctx, e); mxc != "" {
+		return networkid.EmojiID(custom), string(mxc), map[string]any{"com.beeper.reaction.shortcode": shortcode(e.Name)}
+	}
+	return networkid.EmojiID(custom), shortcode(e.Name), nil
+}
+
+// markdownContent turns Colibri's Markdown into a Matrix text event, mentions as pills and custom
+// emoji as inline images.
+func (cl *ColibriClient) markdownContent(ctx context.Context, md string, emojis map[string]EmojiInfo) *event.MessageEventContent {
 	md = mentionRe.ReplaceAllStringFunc(md, func(m string) string {
 		addr := mentionRe.FindStringSubmatch(m)[1]
 		return "](" + cl.mentionTarget(addr).URI().MatrixToURL() + ")"
 	})
-	content := format.RenderMarkdown(md, true, false)
+	md = emojiLinkRe.ReplaceAllStringFunc(md, func(m string) string {
+		sub := emojiLinkRe.FindStringSubmatch(m)
+		e, ok := emojis[sub[2]]
+		if !ok {
+			return sub[1]
+		}
+		if mxc := cl.emojiImage(ctx, e); mxc != "" {
+			name := strings.Trim(e.Name, ":")
+			return fmt.Sprintf("![%s](%s \"Emoji: %s\")", shortcode(name), mxc, name)
+		}
+		return shortcode(e.Name)
+	})
+	content := format.RenderMarkdownCustom(md, markdownRenderer)
 	if spoilerRe.MatchString(md) {
 		if content.FormattedBody == "" {
 			content.Format = event.FormatHTML
@@ -332,7 +415,7 @@ func (cl *ColibriClient) convertMessage(ctx context.Context, portal *bridgev2.Po
 		msg.Attachments = nil
 	}
 	if text != "" {
-		content := cl.markdownContent(text)
+		content := cl.markdownContent(ctx, text, msg.Emojis)
 		content.MsgType = event.MsgText
 		if !msg.Hidden {
 			content.BeeperLinkPreviews = cl.linkPreviews(ctx, portal, intent, msg.Embeds)
@@ -416,7 +499,7 @@ func (cl *ColibriClient) convertEdit(ctx context.Context, portal *bridgev2.Porta
 	if len(existing) == 0 {
 		return nil, fmt.Errorf("no message to edit")
 	}
-	content := cl.markdownContent(msg.Markdown)
+	content := cl.markdownContent(ctx, msg.Markdown, msg.Emojis)
 	content.MsgType = event.MsgText
 	content.BeeperLinkPreviews = cl.linkPreviews(ctx, portal, intent, msg.Embeds)
 	return &bridgev2.ConvertedEdit{

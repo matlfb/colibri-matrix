@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -123,6 +124,9 @@ func (cl *ColibriClient) HandleMatrixMessageRemove(ctx context.Context, msg *bri
 }
 
 func (cl *ColibriClient) PreHandleMatrixReaction(ctx context.Context, msg *bridgev2.MatrixReaction) (bridgev2.MatrixReactionPreResponse, error) {
+	if strings.HasPrefix(msg.Content.RelatesTo.Key, "mxc://") {
+		return bridgev2.MatrixReactionPreResponse{}, fmt.Errorf("custom emoji reactions can't be sent to Colibri yet")
+	}
 	return bridgev2.MatrixReactionPreResponse{
 		SenderID:     makeUserID(cl.DID),
 		EmojiID:      networkid.EmojiID(msg.Content.RelatesTo.Key),

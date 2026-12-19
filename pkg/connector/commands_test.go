@@ -2,7 +2,10 @@ package connector
 
 import (
 	"slices"
+	"strings"
 	"testing"
+
+	"maunium.net/go/mautrix/format"
 )
 
 func TestPickChannels(t *testing.T) {
@@ -56,5 +59,16 @@ func TestBridgedGhostIDs(t *testing.T) {
 	}
 	if parseUserID(makeUserID("did:web:example.com")) != "did:web:example.com" || isBridgedGhost(makeUserID("did:plc:x")) {
 		t.Fatal("plain ghost broken")
+	}
+}
+
+func TestCustomEmojiMarkdown(t *testing.T) {
+	md := emojiLinkRe.ReplaceAllString("hi [:blob:](colibri-emoji:at://did:plc:x/social.colibri.beta.emoji/abc) !", `![:blob:](mxc://example.org/abc "Emoji: blob")`)
+	content := format.RenderMarkdownCustom(md, markdownRenderer)
+	if !strings.Contains(content.FormattedBody, `data-mx-emoticon`) || !strings.Contains(content.FormattedBody, `src="mxc://example.org/abc"`) {
+		t.Fatalf("no inline emoji: %q", content.FormattedBody)
+	}
+	if content.Body != "hi :blob: !" {
+		t.Fatalf("body %q", content.Body)
 	}
 }

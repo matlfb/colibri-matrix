@@ -44,8 +44,8 @@ var cmdBridge = &commands.FullHandler{
 	Name: "bridge",
 	Help: commands.HelpMeta{
 		Section:     helpSection,
-		Description: "Bring channels of a Space into Matrix. `all` also brings channels made later.",
-		Args:        "<_space_> <_channel numbers, e.g. 1 3 5-7_ | all>",
+		Description: "Bring a whole Space into Matrix (new channels too), or only some of its channels.",
+		Args:        "<_space_> [_channel numbers, e.g. 1 3 5-7_]",
 	},
 	RequiresLogin: true,
 }
@@ -55,8 +55,8 @@ var cmdUnbridge = &commands.FullHandler{
 	Name: "unbridge",
 	Help: commands.HelpMeta{
 		Section:     helpSection,
-		Description: "Take channels of a Space out of Matrix. Nothing changes on Colibri.",
-		Args:        "<_space_> <_channel numbers_ | all>",
+		Description: "Take a whole Space, or some of its channels, out of Matrix. Nothing changes on Colibri.",
+		Args:        "<_space_> [_channel numbers_]",
 	},
 	RequiresLogin: true,
 }
@@ -106,7 +106,7 @@ func fnSpaces(ce *commands.Event) {
 		}
 		fmt.Fprintf(&b, "%d. %s — %s\n", i+1, s.Name, state)
 	}
-	b.WriteString("\nNext: `channels <number>` to see a Space's channels.")
+	b.WriteString("\nNext: `bridge <number>` for a whole Space, or `channels <number>` to pick channels.")
 	ce.Reply(b.String())
 }
 
@@ -194,7 +194,7 @@ func fnChannels(ce *commands.Event) {
 		}
 		fmt.Fprintf(&b, "%s %d. %s%s\n", mark, i+1, ch.Name, kind)
 	}
-	fmt.Fprintf(&b, "\nNext: `bridge %s 1 3 5-7` or `bridge %s all`.", ce.Args[0], ce.Args[0])
+	fmt.Fprintf(&b, "\nNext: `bridge %s 1 3 5-7` for some channels, or `bridge %s` for all.", ce.Args[0], ce.Args[0])
 	ce.Reply(b.String())
 }
 
@@ -243,9 +243,13 @@ func changeSelection(ce *commands.Event, add bool) {
 	if !add {
 		verb = "unbridge"
 	}
-	if len(ce.Args) < 2 {
-		ce.Reply("Usage: `%s <space> <channel numbers | all>`", verb)
+	if len(ce.Args) == 0 {
+		ce.Reply("Usage: `%s <space> [channel numbers | all]`", verb)
 		return
+	}
+	if len(ce.Args) == 1 {
+		// `bridge 2` alone: the whole Space, like the Space toggle of the Discord bridge.
+		ce.Args = append(ce.Args, "all")
 	}
 	cl := loginClient(ce)
 	if cl == nil {

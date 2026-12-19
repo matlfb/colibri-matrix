@@ -1,0 +1,8 @@
+/colibri-matrix
+/config.yaml
+/registration.yaml
+*.db
+*.db-*
+colibri-data/
+node_modules/
+logs/

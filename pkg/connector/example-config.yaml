@@ -1,0 +1,29 @@
+# The Colibri AppView. Leave as is unless you run your own.
+appview: https://api.colibri.social
+appview_did: did:web:api.colibri.social
+
+# The Node.js process that talks to Colibri with the official SDK (Node 22 or later).
+sidecar:
+    node: node
+    script: ./sidecar/index.mjs
+    # Holds the OAuth signing key and sessions: keep it private and back it up.
+    data_dir: ./colibri-data
+
+# How users sign in to Colibri: atproto OAuth, with only the "Colibri messages" permission.
+oauth:
+    # An HTTPS address that serves the bridge's client metadata, e.g. https://example.com/colibri.
+    # Proxy it to `listen` below (it serves client-metadata.json, jwks.json and callback).
+    # With it, sign-ins last indefinitely and finish on their own.
+    # Without it, the bridge uses a loopback client: users paste the address the browser ends on
+    # back to the bot, and must sign in again every two weeks.
+    public_url: ""
+    # Local address for the endpoints above, e.g. 127.0.0.1:29352.
+    listen: ""
+    # Shown on the sign-in page of the user's account server.
+    client_name: Colibri ↔ Matrix bridge
+
+# Displayname template for Colibri users.
+# Variables: .DisplayName, .Handle, .DID
+displayname_template: "{{or .DisplayName .Handle}}"
+# Room name template for channels. Variables: .Name, .Category, .SpaceName
+channel_name_template: "{{.Name}}"

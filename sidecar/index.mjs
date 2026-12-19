@@ -435,11 +435,21 @@ const methods = {
     const u = new URL(url)
     let blob
     const nsid = u.pathname.match(/\/xrpc\/([^/?]+)/)?.[1]
-    if (nsid) blob = await c.transport.appViewBlob(nsid, Object.fromEntries(u.searchParams))
-    else {
-      const res = await fetch(u)
-      if (!res.ok) throw new RPCError('download_failed', `${res.status} for ${u.host}`)
-      blob = await res.blob()
+    // Large files sometimes get cut off ("terminated"): try again a few times.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        if (nsid) blob = await c.transport.appViewBlob(nsid, Object.fromEntries(u.searchParams))
+        else {
+          const res = await fetch(u)
+          if (!res.ok) throw new RPCError('download_failed', `${res.status} for ${u.host}`)
+          blob = await res.blob()
+        }
+        break
+      } catch (e) {
+        if (attempt >= 4 || e instanceof RPCError) throw e
+        log('warn', 'Download failed, retrying', { attempt, error: String(e?.message ?? e) })
+        await new Promise((r) => setTimeout(r, 1000 * attempt))
+      }
     }
     const path = join(DATA, 'tmp', randomUUID())
     writeFileSync(path, Buffer.from(await blob.arrayBuffer()), { mode: 0o600 })

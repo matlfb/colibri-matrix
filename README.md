@@ -1,3 +1,5 @@
+<img src="icon.png" width="96" align="right" alt="">
+
 # colibri-matrix
 
 A Matrix ↔ [Colibri](https://colibri.social) puppeting bridge. It works with any Matrix
@@ -125,7 +127,7 @@ go build -tags goolm -o colibri-matrix ./cmd/colibri-matrix
 Early. Colibri's API is in beta (`social.colibri.beta.*`) and may change. Issues and pull requests
 are welcome.
 
-This project isn't made by Colibri's team. Colibri is open source software by Louis Escher and
+The icon is Colibri's logo, from colibri.social. This project isn't made by Colibri's team. Colibri is open source software by Louis Escher and
 Reuben Tier.
 
 ## License

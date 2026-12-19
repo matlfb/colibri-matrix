@@ -10,12 +10,15 @@ import (
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/commands"
 	"maunium.net/go/mautrix/bridgev2/networkid"
+	"maunium.net/go/mautrix/id"
 )
 
 type ColibriConnector struct {
 	Bridge  *bridgev2.Bridge
 	Config  Config
 	Sidecar *Sidecar
+
+	icon id.ContentURIString
 
 	clientsLock sync.RWMutex
 	clients     map[string]*ColibriClient // by account DID
@@ -27,7 +30,7 @@ func (c *ColibriConnector) GetName() bridgev2.BridgeName {
 	return bridgev2.BridgeName{
 		DisplayName:          "Colibri",
 		NetworkURL:           "https://colibri.social",
-		NetworkIcon:          "",
+		NetworkIcon:          c.icon,
 		NetworkID:            "colibri",
 		BeeperBridgeType:     "colibri",
 		DefaultPort:          29351,
@@ -67,6 +70,7 @@ func (c *ColibriConnector) Start(ctx context.Context) error {
 		OnReady: c.reconnectAll,
 	}
 	c.Sidecar.Start()
+	c.ensureIcon(ctx)
 	return nil
 }
 

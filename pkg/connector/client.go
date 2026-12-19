@@ -361,8 +361,13 @@ func (cl *ColibriClient) GetChatInfo(ctx context.Context, portal *bridgev2.Porta
 		return nil, fmt.Errorf("channel %s not found", ref)
 	}
 	spaceName := ""
+	var avatar *bridgev2.Avatar
 	if s := cl.spaceInfo(ctx, ch.Space); s != nil {
 		spaceName = s.Name
+		// Channels have no icon of their own: use the Space's, like Discord servers on Beeper.
+		if s.Picture != "" {
+			avatar = cl.avatar(s.Picture)
+		}
 	}
 	name := cl.Main.Config.FormatChannelName(ChannelNameParams{Name: ch.Name, Category: ch.CategoryName, SpaceName: spaceName})
 	spaceDID := ch.Space
@@ -370,6 +375,7 @@ func (cl *ColibriClient) GetChatInfo(ctx context.Context, portal *bridgev2.Porta
 		Name:        ptr.Ptr(name),
 		Topic:       ptr.Ptr(ch.Description),
 		Type:        ptr.Ptr(database.RoomTypeDefault),
+		Avatar:      avatar,
 		ParentID:    ptr.Ptr(spacePortalID(spaceDID)),
 		Members:     cl.selfMembers(),
 		CanBackfill: true,

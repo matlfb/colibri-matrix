@@ -248,7 +248,12 @@ async function connect(did) {
   on('channelCreate', (ch) => emit('channelCreate', did, channelOut(ch.view, ch.space.did)))
   on('channelUpdate', (ch) => emit('channelUpdate', did, channelOut(ch.view, ch.space.did)))
   on('channelDelete', (ch) => emit('channelDelete', did, channelOut(ch.view, ch.space.did)))
-  on('memberLeave', ({ space, did: who }) => { if (who === did) emit('spaceLeave', did, { space: space.did }) })
+  on('memberLeave', ({ space, did: who }) => {
+    if (who === did) emit('spaceLeave', did, { space: space.did })
+    else emit('memberLeave', did, { space: space.did, did: who })
+  })
+  on('memberJoin', (m) => emit('memberJoin', did, { space: m.space.did, profile: memberOut(m) }))
+  on('memberUpdate', (m) => emit('memberUpdate', did, { space: m.space.did, profile: memberOut(m) }))
   client.on('error', (e) => log('warn', 'Colibri client error', { did, error: String(e?.stack ?? e) }))
   client.live.on('status', (status) => emit('status', did, { status: String(status) }))
   try {
@@ -263,6 +268,8 @@ async function connect(did) {
 
 // ---------- conversions ----------
 
+// A Space member as a profile: their nickname in that Space wins over their display name.
+const memberOut = (m) => ({ ...profileOut(m.actor ?? m.view?.actor ?? {}), did: m.did, ...(m.nickname ? { displayName: m.nickname } : {}) })
 const profileOut = (p) => p && ({ did: p.did, handle: p.handle, displayName: p.displayName, avatar: p.avatar, isBot: !!p.isBot, bridge: p.bridge ?? null })
 
 // Mentions become links to a colibri-mention: address the Go side turns into a Matrix pill.
@@ -483,6 +490,19 @@ const methods = {
     const c = clientFor(did)
     const out = await c.transport.appViewQuery('social.colibri.beta.actor.listCommunities', {})
     return (out.communities ?? []).map((s) => ({ did: s.did, handle: s.handle, name: s.name, description: s.description ?? '', picture: s.picture ?? null }))
+  },
+
+  // Every member of a Space (pages of 100, up to 5,000).
+  async members({ did, space }) {
+    const sp = clientFor(did).space(space)
+    const out = []
+    let cursor
+    do {
+      const page = await sp.members({ cursor, limit: 100 })
+      out.push(...page.members.map(memberOut))
+      cursor = page.cursor
+    } while (cursor && out.length < 5000)
+    return out
   },
 
   async channels({ did, space }) {

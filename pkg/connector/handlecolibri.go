@@ -193,6 +193,8 @@ func (cl *ColibriClient) handleEvent(name string, data json.RawMessage) {
 				Timestamp: time.Now(),
 			},
 		})
+	case "memberJoin", "memberUpdate", "memberLeave":
+		go cl.handleMemberEvent(ctx, name, data)
 	case "spaceLeave":
 		var d struct {
 			Space string `json:"space"`
@@ -410,7 +412,7 @@ var ghostInRoom sync.Map
 // still thinks they are in, so their next messages would come from a non-member and Beeper's
 // notifications would show the raw ID instead of the name.
 func (cl *ColibriClient) ensureMember(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, author *Profile) {
-	if portal.MXID == "" || author == nil || intent == cl.Main.Bridge.Bot {
+	if portal.MXID == "" || author == nil || intent == cl.Main.Bridge.Bot || author.DID == cl.DID {
 		return
 	}
 	ghost, err := cl.Main.Bridge.GetGhostByID(ctx, authorUserID(author))
@@ -422,31 +424,30 @@ func (cl *ColibriClient) ensureMember(ctx context.Context, portal *bridgev2.Port
 	if _, ok := ghostInRoom.Load(key); ok {
 		return
 	}
+	if ghost.Name == "" {
+		ghost.UpdateInfo(ctx, cl.userInfo(author))
+	}
 	// Ask the server, not the bridge's state store (which is what's wrong after backfill): a
 	// join sent again to someone already in the room shows as "joined" in Beeper.
 	current, known := cl.serverMembership(ctx, portal.MXID, mxid)
 	if !known {
 		return
 	}
-	name := ghost.Name
-	if name == "" {
-		if info := cl.userInfo(author); info.Name != nil {
-			name = *info.Name
-		}
-	}
 	// Already in the room with a name: nothing to send. Joined without one (the bridge's own join,
-	// e.g. for a reaction before any message): Beeper's notifications would show the raw ghost ID,
-	// so the join is sent again with the name.
-	if current.Membership == event.MembershipJoin && (current.Displayname != "" || name == "") {
+	// e.g. for a reaction before any message): Beeper's notifications would show the raw ghost ID.
+	if current.Membership == event.MembershipJoin && (current.Displayname != "" || ghost.Name == "") {
 		ghostInRoom.Store(key, true)
 		return
 	}
-	member := &event.MemberEventContent{Membership: event.MembershipJoin, Displayname: name, AvatarURL: ghost.AvatarMXC}
-	if _, err := intent.SendState(ctx, portal.MXID, event.StateMember, string(mxid), &event.Content{Parsed: member}, time.Time{}); err != nil {
-		zerolog.Ctx(ctx).Warn().Err(err).Stringer("ghost", mxid).Msg("Couldn't make the author a member of the room")
-		return
+	// Space members are put in the rooms at connection and when they join (see members.go): this
+	// only catches up the others (people bridged in from another service, late rooms), quietly.
+	var cur *event.MemberEventContent
+	if current.Membership != "" {
+		cur = &current
 	}
-	ghostInRoom.Store(key, true)
+	if err := cl.putMember(ctx, portal.MXID, ghost, cur, true); err != nil {
+		zerolog.Ctx(ctx).Warn().Err(err).Stringer("ghost", mxid).Msg("Couldn't make the author a member of the room")
+	}
 }
 
 // serverMembership gives userID's member event in roomID as the homeserver has it (empty when

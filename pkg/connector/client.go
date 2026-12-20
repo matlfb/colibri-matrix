@@ -100,6 +100,9 @@ func (cl *ColibriClient) Connect(ctx context.Context) {
 	go func() {
 		cl.syncSelected(context.WithoutCancel(ctx))
 		cl.fixStaleReactions(context.WithoutCancel(ctx))
+		// After the rooms queued above exist.
+		time.Sleep(30 * time.Second)
+		cl.syncMembers(context.WithoutCancel(ctx))
 	}()
 }
 

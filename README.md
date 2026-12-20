@@ -18,9 +18,12 @@ which channels come in**. Messages you send from Matrix are posted by your own C
   deletions, reactions and attachments, both ways; forwards from Colibri.
 - Recent history when a channel is bridged, and catch-up of what was missed while the bridge was off.
 - Read receipts from Matrix move your read position on Colibri.
+- Mentions as Matrix pills, and link previews from Colibri's embeds.
+- Custom emoji shown as images, in messages and reactions. From Matrix you can add a custom emoji
+  reaction that is already on a message (clicking it); Matrix clients can't pick other custom emoji.
 - Several users per bridge.
 
-Not bridged (yet): threads, voice channels' calls, custom emoji images, mentions as Matrix pills.
+Not bridged (yet): threads, voice channels' calls, sending new custom emoji from Matrix.
 
 ## How it works
 

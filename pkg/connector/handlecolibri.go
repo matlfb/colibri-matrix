@@ -399,7 +399,42 @@ func (cl *ColibriClient) linkPreviews(ctx context.Context, portal *bridgev2.Port
 	return out
 }
 
+// Ghosts known to be in a room, as "<room>|<ghost>", since this process started.
+var ghostInRoom sync.Map
+
+// ensureMember makes a message's author an actual member of the room, with their name and
+// avatar. History filled in by backfill leaves its authors marked as gone while the bridge
+// still thinks they are in, so their next messages would come from a non-member and Beeper's
+// notifications would show the raw ID instead of the name.
+func (cl *ColibriClient) ensureMember(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, author *Profile) {
+	if portal.MXID == "" || author == nil || intent == cl.Main.Bridge.Bot {
+		return
+	}
+	ghost, err := cl.Main.Bridge.GetGhostByID(ctx, authorUserID(author))
+	if err != nil || ghost == nil {
+		return
+	}
+	mxid := ghost.Intent.GetMXID()
+	key := string(portal.MXID) + "|" + string(mxid)
+	if _, ok := ghostInRoom.Load(key); ok {
+		return
+	}
+	name := ghost.Name
+	if name == "" {
+		if info := cl.userInfo(author); info.Name != nil {
+			name = *info.Name
+		}
+	}
+	member := &event.MemberEventContent{Membership: event.MembershipJoin, Displayname: name, AvatarURL: ghost.AvatarMXC}
+	if _, err := intent.SendState(ctx, portal.MXID, event.StateMember, string(mxid), &event.Content{Parsed: member}, time.Time{}); err != nil {
+		zerolog.Ctx(ctx).Warn().Err(err).Stringer("ghost", mxid).Msg("Couldn't make the author a member of the room")
+		return
+	}
+	ghostInRoom.Store(key, true)
+}
+
 func (cl *ColibriClient) convertMessage(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, msg *ColibriMessage) (*bridgev2.ConvertedMessage, error) {
+	cl.ensureMember(ctx, portal, intent, msg.Author)
 	out := &bridgev2.ConvertedMessage{}
 	if msg.Parent != nil {
 		out.ReplyTo = &networkid.MessageOptionalPartID{MessageID: makeMessageID(msg.Channel, msg.Parent.RKey)}

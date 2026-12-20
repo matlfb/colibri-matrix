@@ -424,12 +424,8 @@ func (cl *ColibriClient) ensureMember(ctx context.Context, portal *bridgev2.Port
 	}
 	// Ask the server, not the bridge's state store (which is what's wrong after backfill): a
 	// join sent again to someone already in the room shows as "joined" in Beeper.
-	joined, known := cl.serverMembership(ctx, portal.MXID, mxid)
+	current, known := cl.serverMembership(ctx, portal.MXID, mxid)
 	if !known {
-		return
-	}
-	if joined {
-		ghostInRoom.Store(key, true)
 		return
 	}
 	name := ghost.Name
@@ -437,6 +433,13 @@ func (cl *ColibriClient) ensureMember(ctx context.Context, portal *bridgev2.Port
 		if info := cl.userInfo(author); info.Name != nil {
 			name = *info.Name
 		}
+	}
+	// Already in the room with a name: nothing to send. Joined without one (the bridge's own join,
+	// e.g. for a reaction before any message): Beeper's notifications would show the raw ghost ID,
+	// so the join is sent again with the name.
+	if current.Membership == event.MembershipJoin && (current.Displayname != "" || name == "") {
+		ghostInRoom.Store(key, true)
+		return
 	}
 	member := &event.MemberEventContent{Membership: event.MembershipJoin, Displayname: name, AvatarURL: ghost.AvatarMXC}
 	if _, err := intent.SendState(ctx, portal.MXID, event.StateMember, string(mxid), &event.Content{Parsed: member}, time.Time{}); err != nil {
@@ -446,22 +449,21 @@ func (cl *ColibriClient) ensureMember(ctx context.Context, portal *bridgev2.Port
 	ghostInRoom.Store(key, true)
 }
 
-// serverMembership tells whether the homeserver has userID joined in roomID (known is false when
-// it couldn't be asked).
-func (cl *ColibriClient) serverMembership(ctx context.Context, roomID id.RoomID, userID id.UserID) (joined, known bool) {
+// serverMembership gives userID's member event in roomID as the homeserver has it (empty when
+// there is none; known is false when it couldn't be asked).
+func (cl *ColibriClient) serverMembership(ctx context.Context, roomID id.RoomID, userID id.UserID) (member event.MemberEventContent, known bool) {
 	conn, ok := cl.Main.Bridge.Matrix.(*matrix.Connector)
 	if !ok || conn.AS == nil {
-		return false, false
+		return member, false
 	}
-	var member event.MemberEventContent
 	err := conn.AS.BotClient().StateEvent(ctx, roomID, event.StateMember, string(userID), &member)
 	if errors.Is(err, mautrix.MNotFound) {
-		return false, true
+		return event.MemberEventContent{}, true
 	} else if err != nil {
 		zerolog.Ctx(ctx).Debug().Err(err).Stringer("user_id", userID).Msg("Couldn't get room membership")
-		return false, false
+		return member, false
 	}
-	return member.Membership == event.MembershipJoin, true
+	return member, true
 }
 
 func (cl *ColibriClient) convertMessage(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, msg *ColibriMessage) (*bridgev2.ConvertedMessage, error) {

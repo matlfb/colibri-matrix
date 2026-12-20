@@ -3,6 +3,7 @@ package connector
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"net/url"
@@ -13,8 +14,10 @@ import (
 
 	"github.com/rs/zerolog"
 	"github.com/yuin/goldmark"
+	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
+	"maunium.net/go/mautrix/bridgev2/matrix"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/bridgev2/simplevent"
 	"maunium.net/go/mautrix/bridgev2/status"
@@ -419,6 +422,16 @@ func (cl *ColibriClient) ensureMember(ctx context.Context, portal *bridgev2.Port
 	if _, ok := ghostInRoom.Load(key); ok {
 		return
 	}
+	// Ask the server, not the bridge's state store (which is what's wrong after backfill): a
+	// join sent again to someone already in the room shows as "joined" in Beeper.
+	joined, known := cl.serverMembership(ctx, portal.MXID, mxid)
+	if !known {
+		return
+	}
+	if joined {
+		ghostInRoom.Store(key, true)
+		return
+	}
 	name := ghost.Name
 	if name == "" {
 		if info := cl.userInfo(author); info.Name != nil {
@@ -431,6 +444,24 @@ func (cl *ColibriClient) ensureMember(ctx context.Context, portal *bridgev2.Port
 		return
 	}
 	ghostInRoom.Store(key, true)
+}
+
+// serverMembership tells whether the homeserver has userID joined in roomID (known is false when
+// it couldn't be asked).
+func (cl *ColibriClient) serverMembership(ctx context.Context, roomID id.RoomID, userID id.UserID) (joined, known bool) {
+	conn, ok := cl.Main.Bridge.Matrix.(*matrix.Connector)
+	if !ok || conn.AS == nil {
+		return false, false
+	}
+	var member event.MemberEventContent
+	err := conn.AS.BotClient().StateEvent(ctx, roomID, event.StateMember, string(userID), &member)
+	if errors.Is(err, mautrix.MNotFound) {
+		return false, true
+	} else if err != nil {
+		zerolog.Ctx(ctx).Debug().Err(err).Stringer("user_id", userID).Msg("Couldn't get room membership")
+		return false, false
+	}
+	return member.Membership == event.MembershipJoin, true
 }
 
 func (cl *ColibriClient) convertMessage(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, msg *ColibriMessage) (*bridgev2.ConvertedMessage, error) {

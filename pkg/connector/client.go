@@ -97,7 +97,10 @@ func (cl *ColibriClient) Connect(ctx context.Context) {
 	if err := cl.connect(ctx); err != nil {
 		return
 	}
-	go cl.syncSelected(context.WithoutCancel(ctx))
+	go func() {
+		cl.syncSelected(context.WithoutCancel(ctx))
+		cl.fixStaleReactions(context.WithoutCancel(ctx))
+	}()
 }
 
 func (cl *ColibriClient) connect(ctx context.Context) error {

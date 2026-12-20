@@ -271,23 +271,57 @@ const MENTION_SCHEME = 'colibri-mention:'
 // Custom emoji become colibri-emoji:<at-uri> links; the Go side puts the image in their place.
 const EMOJI_SCHEME = 'colibri-emoji:'
 
-// Custom emoji by URI: { name, image, mimeType }, looked up once per URI.
+// Custom emoji by URI: { name, image, mimeType }, looked up once per URI. They are public
+// blue.moji.collection.item records: read from their owner's PDS, no sign-in needed (the AppView's
+// getEmojis wants an OAuth scope the session may not have).
 const emojiCache = new Map()
-async function resolveEmojis(did, uris) {
-  const want = [...new Set(uris.filter((u) => u && !emojiCache.has(u)))]
-  for (let i = 0; i < want.length; i += 50) {
-    const chunk = want.slice(i, i + 50)
+const emojiMiss = new Map() // uri -> when it last failed (tried again after 10 minutes)
+const pdsCache = new Map()
+const EMOJI_FORMATS = ['png_128', 'webp_128', 'gif_128', 'apng_128', 'original']
+
+async function pdsOf(did) {
+  if (pdsCache.has(did)) return pdsCache.get(did)
+  const url = did.startsWith('did:web:')
+    ? `https://${decodeURIComponent(did.slice(8))}/.well-known/did.json`
+    : `https://plc.directory/${did}`
+  const res = await fetch(url, { signal: AbortSignal.timeout(10_000) })
+  if (!res.ok) throw new Error(`DID document ${res.status}`)
+  const doc = await res.json()
+  const pds = (doc.service ?? []).find((x) => String(x.id).endsWith('#atproto_pds'))?.serviceEndpoint
+  if (!pds) throw new Error('no PDS in DID document')
+  pdsCache.set(did, pds.replace(/\/$/, ''))
+  return pdsCache.get(did)
+}
+
+async function emojiRecord(uri) {
+  const m = uri.match(/^at:\/\/([^/]+)\/([^/]+)\/([^/]+)$/)
+  if (!m) throw new Error('not an at-uri')
+  const [, repo, collection, rkey] = m
+  const pds = await pdsOf(repo)
+  const q = new URLSearchParams({ repo, collection, rkey })
+  const res = await fetch(`${pds}/xrpc/com.atproto.repo.getRecord?${q}`, { signal: AbortSignal.timeout(10_000) })
+  if (!res.ok) throw new Error(`getRecord ${res.status}`)
+  const v = (await res.json()).value ?? {}
+  const formats = v.formats ?? {}
+  const key = EMOJI_FORMATS.find((k) => formats[k]?.ref?.$link) ??
+    Object.keys(formats).find((k) => formats[k]?.ref?.$link && !String(formats[k].mimeType).includes('lottie'))
+  if (!key) throw new Error('no image format')
+  const blob = formats[key]
+  const b = new URLSearchParams({ did: repo, cid: blob.ref.$link })
+  return { name: v.name ?? rkey, image: `${pds}/xrpc/com.atproto.sync.getBlob?${b}`, mimeType: blob.mimeType ?? '' }
+}
+
+async function resolveEmojis(_did, uris) {
+  const now = Date.now()
+  const want = [...new Set(uris.filter((u) => u && !emojiCache.has(u) && !(now - (emojiMiss.get(u) ?? 0) < 600_000)))]
+  await Promise.all(want.map(async (u) => {
     try {
-      const { emojis } = await clientFor(did).emoji.get(chunk)
-      for (const e of emojis) {
-        const img = e.images?.find((x) => x.format !== 'lottie') ?? null
-        const out = { name: e.name, image: img?.src ?? e.image, mimeType: img?.mimeType ?? '' }
-        for (const k of [e.ref?.uri, e.id]) if (k) emojiCache.set(k, out)
-      }
+      emojiCache.set(u, await emojiRecord(u))
     } catch (e) {
-      log('warn', 'Failed to look up custom emoji', { error: String(e?.message ?? e) })
+      emojiMiss.set(u, now)
+      log('warn', 'Failed to look up custom emoji', { uri: u, error: String(e?.message ?? e) })
     }
-  }
+  }))
   return Object.fromEntries(uris.filter((u) => emojiCache.has(u)).map((u) => [u, emojiCache.get(u)]))
 }
 
@@ -412,6 +446,10 @@ const methods = {
 
   connect: ({ did }) => connect(did),
   disconnect({ did }) { clients.get(did)?.close(); clients.delete(did); return {} },
+  // Custom emoji by at-uri (public records), for the bridge's own repairs.
+  async emojis({ did, uris = [] }) {
+    return await resolveEmojis(did, uris)
+  },
   async logout({ did }) {
     clients.get(did)?.close(); clients.delete(did)
     try { const s = await (await oauth()).restore(did, false); await s.signOut() } catch {}
@@ -507,10 +545,12 @@ const methods = {
     const u = new URL(url)
     let blob
     const nsid = u.pathname.match(/\/xrpc\/([^/?]+)/)?.[1]
+    // A blob straight from a PDS (custom emoji images): fetched as is, not through the AppView.
+    const fromPds = [...pdsCache.values()].some((p) => u.origin === new URL(p).origin)
     // Large files sometimes get cut off ("terminated"): try again a few times.
     for (let attempt = 1; ; attempt++) {
       try {
-        if (nsid) blob = await c.transport.appViewBlob(nsid, Object.fromEntries(u.searchParams))
+        if (nsid && !fromPds) blob = await c.transport.appViewBlob(nsid, Object.fromEntries(u.searchParams))
         else {
           const res = await fetch(u)
           if (!res.ok) throw new RPCError('download_failed', `${res.status} for ${u.host}`)

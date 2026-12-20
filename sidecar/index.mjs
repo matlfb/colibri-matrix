@@ -301,14 +301,15 @@ async function emojiRecord(uri) {
   const q = new URLSearchParams({ repo, collection, rkey })
   const res = await fetch(`${pds}/xrpc/com.atproto.repo.getRecord?${q}`, { signal: AbortSignal.timeout(10_000) })
   if (!res.ok) throw new Error(`getRecord ${res.status}`)
-  const v = (await res.json()).value ?? {}
+  const rec = await res.json()
+  const v = rec.value ?? {}
   const formats = v.formats ?? {}
   const key = EMOJI_FORMATS.find((k) => formats[k]?.ref?.$link) ??
     Object.keys(formats).find((k) => formats[k]?.ref?.$link && !String(formats[k].mimeType).includes('lottie'))
   if (!key) throw new Error('no image format')
   const blob = formats[key]
   const b = new URLSearchParams({ did: repo, cid: blob.ref.$link })
-  return { name: v.name ?? rkey, image: `${pds}/xrpc/com.atproto.sync.getBlob?${b}`, mimeType: blob.mimeType ?? '' }
+  return { name: v.name ?? rkey, image: `${pds}/xrpc/com.atproto.sync.getBlob?${b}`, mimeType: blob.mimeType ?? '', cid: rec.cid ?? null }
 }
 
 async function resolveEmojis(_did, uris) {
@@ -323,6 +324,15 @@ async function resolveEmojis(_did, uris) {
     }
   }))
   return Object.fromEntries(uris.filter((u) => emojiCache.has(u)).map((u) => [u, emojiCache.get(u)]))
+}
+
+// A reaction's emoji for Colibri: a custom emoji's at-uri becomes its ":name:" and a ref to it.
+async function reactionEmojiArgs(did, emoji) {
+  if (!String(emoji).startsWith('at://')) return { emoji }
+  const info = (await resolveEmojis(did, [emoji]))[emoji]
+  if (!info) throw new RPCError('emoji_unknown', 'This custom emoji could not be found')
+  const name = String(info.name).replace(/^:+|:+$/g, '')
+  return { emoji: `:${name}:`, customEmoji: { uri: emoji, ...(info.cid ? { cid: info.cid } : {}) } }
 }
 
 const emojiURIs = (facets) => (facets ?? []).flatMap((f) => (f.features ?? [])
@@ -529,13 +539,31 @@ const methods = {
     return {}
   },
 
+  // emoji is a Unicode emoji, or a custom emoji's at-uri (then sent with its name and a
+  // customEmoji ref, as Colibri's own app does).
   async react({ did, channel, rkey, author, emoji }) {
-    await clientFor(did).channel(channel).message(rkey, author).react(emoji)
+    const ref = clientFor(did).channel(channel).message(rkey, author)
+    const r = await reactionEmojiArgs(did, emoji)
+    if (!r.customEmoji) {
+      await ref.react(r.emoji)
+      return {}
+    }
+    // message.react() takes a string only; the outbox it writes to takes the customEmoji ref too.
+    const ticket = ref.context.outbox.enqueue({
+      t: 'react', channel: ref.channel.ref, rkey: ref.rkey, emoji: r.emoji, customEmoji: r.customEmoji, add: true, author: ref.authorDid,
+    })
+    try {
+      await ticket.settled
+    } catch (e) {
+      ref.context.outbox.discard(ticket.seq)
+      throw e
+    }
     return {}
   },
 
   async unreact({ did, channel, rkey, author, emoji }) {
-    await clientFor(did).channel(channel).message(rkey, author).unreact(emoji)
+    const r = await reactionEmojiArgs(did, emoji)
+    await clientFor(did).channel(channel).message(rkey, author).unreact(r.emoji)
     return {}
   },
 

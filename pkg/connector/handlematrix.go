@@ -124,8 +124,18 @@ func (cl *ColibriClient) HandleMatrixMessageRemove(ctx context.Context, msg *bri
 }
 
 func (cl *ColibriClient) PreHandleMatrixReaction(ctx context.Context, msg *bridgev2.MatrixReaction) (bridgev2.MatrixReactionPreResponse, error) {
-	if strings.HasPrefix(msg.Content.RelatesTo.Key, "mxc://") {
-		return bridgev2.MatrixReactionPreResponse{}, fmt.Errorf("custom emoji reactions can't be sent to Colibri yet")
+	if key := msg.Content.RelatesTo.Key; strings.HasPrefix(key, "mxc://") {
+		// A custom emoji: only one already on the message (clicking someone's reaction), whose
+		// image is known. Beeper can't pick other custom emoji.
+		emojiID := cl.customEmojiOnMessage(ctx, msg, key)
+		if emojiID == "" {
+			return bridgev2.MatrixReactionPreResponse{}, fmt.Errorf("this custom emoji can't be sent to Colibri")
+		}
+		return bridgev2.MatrixReactionPreResponse{
+			SenderID: makeUserID(cl.DID),
+			EmojiID:  emojiID,
+			Emoji:    key,
+		}, nil
 	}
 	return bridgev2.MatrixReactionPreResponse{
 		SenderID:     makeUserID(cl.DID),
@@ -138,7 +148,7 @@ func (cl *ColibriClient) PreHandleMatrixReaction(ctx context.Context, msg *bridg
 func (cl *ColibriClient) HandleMatrixReaction(ctx context.Context, msg *bridgev2.MatrixReaction) (*database.Reaction, error) {
 	channel, rkey := parseMessageID(msg.TargetMessage.ID)
 	err := cl.call(ctx, "react", map[string]any{
-		"channel": channel, "rkey": rkey, "author": parseUserID(msg.TargetMessage.SenderID), "emoji": msg.PreHandleResp.Emoji,
+		"channel": channel, "rkey": rkey, "author": parseUserID(msg.TargetMessage.SenderID), "emoji": reactionEmojiArg(msg.PreHandleResp),
 	}, nil)
 	if err != nil {
 		return nil, err
@@ -167,4 +177,30 @@ func (cl *ColibriClient) HandleMatrixReadReceipt(ctx context.Context, msg *bridg
 		return nil
 	}
 	return cl.call(ctx, "markRead", map[string]any{"channel": string(msg.Portal.ID), "placement": m.Placement}, nil)
+}
+
+// reactionEmojiArg: what the sidecar's react takes, the Unicode emoji or a custom emoji's at-uri.
+func reactionEmojiArg(pre *bridgev2.MatrixReactionPreResponse) string {
+	if strings.HasPrefix(string(pre.EmojiID), "at://") {
+		return string(pre.EmojiID)
+	}
+	return pre.Emoji
+}
+
+// customEmojiOnMessage finds the custom emoji (its at-uri) a reaction already on the target
+// message shows with this image.
+func (cl *ColibriClient) customEmojiOnMessage(ctx context.Context, msg *bridgev2.MatrixReaction, mxc string) networkid.EmojiID {
+	if msg.TargetMessage == nil {
+		return ""
+	}
+	reactions, err := cl.Main.Bridge.DB.Reaction.GetAllToMessage(ctx, msg.Portal.Receiver, msg.TargetMessage.ID)
+	if err != nil {
+		return ""
+	}
+	for _, r := range reactions {
+		if r.Emoji == mxc && strings.HasPrefix(string(r.EmojiID), "at://") {
+			return r.EmojiID
+		}
+	}
+	return ""
 }

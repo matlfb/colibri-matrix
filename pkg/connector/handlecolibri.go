@@ -483,6 +483,16 @@ func (cl *ColibriClient) convertMessage(ctx context.Context, portal *bridgev2.Po
 		text = "*Hidden by the Space's moderators*"
 		msg.Attachments = nil
 	}
+	if link := gifLink(text); link != "" {
+		if part, err := cl.convertGIF(ctx, portal, intent, link); err != nil {
+			zerolog.Ctx(ctx).Debug().Err(err).Msg("Keeping a GIF as a link")
+		} else {
+			dbMeta.GIF = link
+			part.DBMetadata = dbMeta
+			out.Parts = append(out.Parts, part)
+			text = ""
+		}
+	}
 	if text != "" {
 		content := cl.markdownContent(ctx, text, msg.Emojis)
 		content.MsgType = event.MsgText
@@ -567,6 +577,10 @@ func (cl *ColibriClient) convertAttachment(ctx context.Context, portal *bridgev2
 func (cl *ColibriClient) convertEdit(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, existing []*database.Message, msg *ColibriMessage) (*bridgev2.ConvertedEdit, error) {
 	if len(existing) == 0 {
 		return nil, fmt.Errorf("no message to edit")
+	}
+	// Colibri updates a message when its link preview is ready: a GIF is already shown.
+	if meta, ok := existing[0].Metadata.(*MessageMetadata); ok && meta.GIF != "" && meta.GIF == gifLink(msg.Markdown) {
+		return nil, bridgev2.ErrIgnoringRemoteEvent
 	}
 	content := cl.markdownContent(ctx, msg.Markdown, msg.Emojis)
 	content.MsgType = event.MsgText

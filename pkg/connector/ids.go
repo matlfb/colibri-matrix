@@ -158,4 +158,6 @@ type PortalMetadata struct {
 type MessageMetadata struct {
 	// Where the message sits in its channel (a TID), for read positions.
 	Placement string `json:"placement,omitempty"`
+	// The link this message was, when it was bridged as the GIF behind it.
+	GIF string `json:"gif,omitempty"`
 }
